@@ -29,6 +29,9 @@
     "shareTitle": "Share Calendar",
     "shareMenu": "Share",
     "file": "File",
+    "edit": "Edit",
+    "undo": "Undo",
+    "redo": "Redo",
     "saveAsImage": "Save as Image",
     "saveAsImageTitle": "Save as Image",
     "print": "Print",
@@ -193,7 +196,11 @@
     "editCourse": "Edit Course"
   },
   "contextMenu": {
-    "duplicate": "Duplicate",
+    "copySession": "Copy for pasting",
+    "deleteSession": "Delete this session",
+    "duplicateSession": "Duplicate in place",
+    "duplicateSeries": "Duplicate series in place",
+    "deleteSeries": "Delete session series",
     "edit": "Edit",
     "delete": "Delete"
   },
@@ -211,9 +218,11 @@
     "pm": "PM"
   },
   "calendar": {
-    "deleteOccurrence": "Delete this occurrence",
     "moveOccurrence": "Move this occurrence",
-    "dragOccurrence": "Drag to move this occurrence only. Use the detail dialog to move with the keyboard.",
+    "dragOccurrence": "Drag to move this occurrence, or right-drag to copy it. Use session details for keyboard actions.",
+    "pasteSession": "Paste session",
+    "sessionCopied": "Session copied",
+    "invalidPaste": "Choose a valid date and a start time that lets the session finish before midnight.",
     "moveDate": "New date",
     "moveTime": "New start time",
     "saveMove": "Save one-time change",

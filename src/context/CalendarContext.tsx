@@ -1,13 +1,14 @@
 import i18n from '../i18n/config';
 import { createContext, useContext, useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import type { ReactNode } from 'react';
-import type { Course, CalendarData, Settings, Weekday, SessionSchedule, SessionOverride, AcademicCalendar, AcademicPeriodKind } from '../types/Course';
+import type { Course, CalendarData, Settings, Weekday, Session, SessionSchedule, SessionOverride, AcademicCalendar, AcademicPeriodKind } from '../types/Course';
 import type { WSUpdateMessage, WSPresenceMessage } from '../api/types';
 import { getNextColor } from '../utils/colors';
 import { calendarAPI, WORKER_URL } from '../api/client';
 import { clearRemoteCache, isRemoteUnavailable, readRemoteCache, remoteCacheIdentity, RemoteCalendarError, writeRemoteCache } from '../utils/remoteCalendar';
 import { rememberCalendar } from '../utils/calendarHistory';
 import { DEFAULT_EVENT_TYPE_ICONS } from '../utils/eventIcons';
+import { changeSelectedSession, type SessionSelection } from '../utils/sessionSchedule';
 
 const STORAGE_KEY = 'academic-calendar-data';
 const USER_ID_KEY = 'calendrier-user-id';
@@ -38,6 +39,9 @@ const safeLocalStorage = {
 };
 
 type SyncMode = 'local' | 'server' | 'public';
+type CalendarSnapshot = Required<CalendarData>;
+type EditHistory = { past: CalendarSnapshot[]; present: CalendarSnapshot; future: CalendarSnapshot[] };
+const HISTORY_LIMIT = 50;
 
 interface CalendarContextType {
   // Data
@@ -66,7 +70,12 @@ interface CalendarContextType {
   addCourse: (course: Omit<Course, 'id'>) => Promise<void>;
   updateCourse: (id: string, course: Omit<Course, 'id'>) => Promise<void>;
   deleteCourse: (id: string) => Promise<void>;
-  duplicateCourse: (id: string) => Promise<void>;
+  changeSession: (courseId: string, selection: SessionSelection, action: 'copy' | 'delete') => string | undefined;
+  appendSession: (courseId: string, session: Session) => boolean;
+  canUndo: boolean;
+  canRedo: boolean;
+  undo: () => void;
+  redo: () => void;
   updateTitle: (title: string) => Promise<void>;
   updateSettings: (settings: Partial<Settings>) => Promise<void>;
   toggleDarkMode: () => void;
@@ -221,7 +230,8 @@ export const PublicCalendarProvider = ({ children, data, version }: { children: 
     syncMode: 'public', userId: null, sessionToken: null, calendarId: null, isRegistered: false,
     isLoaded: true, hasWriteAccess: false, isSyncing: false, isOffline: false, lastSyncError: null, localError: null, version,
     dismissSyncError: () => {}, dismissLocalError: () => {}, activeUsers: [],
-    addCourse: unavailable, updateCourse: unavailable, deleteCourse: unavailable, duplicateCourse: unavailable,
+    addCourse: unavailable, updateCourse: unavailable, deleteCourse: unavailable,
+    changeSession: () => undefined, appendSession: () => false, canUndo: false, canRedo: false, undo: () => {}, redo: () => {},
     updateTitle: unavailable, updateSettings: unavailable, toggleDarkMode: () => setDarkMode((current) => !current), newCalendar: unavailable, importData: unavailable,
     exportData: () => JSON.stringify(clean), createServerCalendar: unavailable,
     registerUserSession: unavailable, workOffline: () => {}, logout: unavailable,
@@ -233,9 +243,18 @@ export const PublicCalendarProvider = ({ children, data, version }: { children: 
 
 export const CalendarProvider = ({ children }: { children: ReactNode }) => {
   const [isLoaded, setIsLoaded] = useState(false);
-  const [courses, setCourses] = useState<Course[]>([]);
-  const [title, setTitle] = useState(i18n.t('calendar.defaultTitle'));
-  const [settings, setSettings] = useState<Settings>(defaultSettings);
+  const [history, setHistory] = useState<EditHistory>(() => ({
+    past: [], present: { courses: [], title: i18n.t('calendar.defaultTitle'), settings: defaultSettings }, future: [],
+  }));
+  const historyRef = useRef(history);
+  const { courses, title, settings } = history.present;
+  const applyHistory = useCallback((next: EditHistory) => {
+    historyRef.current = next;
+    setHistory(next);
+  }, []);
+  const resetHistory = useCallback((present = historyRef.current.present) => {
+    applyHistory({ past: [], present, future: [] });
+  }, [applyHistory]);
   const [darkMode, setDarkMode] = useState(false);
 
   // Sync state
@@ -251,7 +270,12 @@ export const CalendarProvider = ({ children }: { children: ReactNode }) => {
   const [hasPendingChanges, setHasPendingChanges] = useState(false);
   const [lastSyncError, setLastSyncError] = useState<string | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
-  const [version, setVersion] = useState(1);
+  const [version, setVersionState] = useState(1);
+  const versionRef = useRef(1);
+  const setVersion = useCallback((next: number) => {
+    versionRef.current = next;
+    setVersionState(next);
+  }, []);
   const [activeUsers, setActiveUsers] = useState<Array<{ userId: string; displayName?: string }>>([]);
 
   const wsRef = useRef<WebSocket | null>(null);
@@ -261,6 +285,16 @@ export const CalendarProvider = ({ children }: { children: ReactNode }) => {
   const syncStateRef = useRef({ syncMode, calendarId, userId, sessionToken });
   const sessionGenerationRef = useRef(0);
   const cacheIdentityRef = useRef<string | null>(null);
+  const writeRef = useRef<{ generation: number; version: number; data: CalendarSnapshot; retry: boolean } | null>(null);
+
+  const installSnapshot = useCallback((data: CalendarData, nextVersion: number) => {
+    resetHistory({
+      courses: data.courses,
+      title: data.title ?? i18n.t('calendar.defaultTitle'),
+      settings: { ...defaultSettings, ...data.settings },
+    });
+    setVersion(nextVersion);
+  }, [resetHistory, setVersion]);
 
   const restoreLocalData = useCallback(() => {
     let data: CalendarData = { courses: [] };
@@ -268,10 +302,8 @@ export const CalendarProvider = ({ children }: { children: ReactNode }) => {
       const saved = safeLocalStorage.getItem(STORAGE_KEY);
       if (saved) data = sanitizeCalendarData(JSON.parse(saved));
     } catch (error) { console.error('Failed to restore local calendar:', error); }
-    setCourses(data.courses);
-    setTitle(data.title ?? i18n.t('calendar.defaultTitle'));
-    setSettings({ ...defaultSettings, ...data.settings });
-  }, []);
+    installSnapshot(data, 1);
+  }, [installSnapshot]);
 
   const enterOffline = useCallback(() => {
     sessionGenerationRef.current += 1;
@@ -288,15 +320,8 @@ export const CalendarProvider = ({ children }: { children: ReactNode }) => {
     setHasCalendarAccess(false);
     setActiveUsers([]);
     setIsSyncing(false);
-  }, []);
-
-  // Refs to always access latest state in callbacks
-  const latestDataRef = useRef({ title, courses, settings, version });
-
-  // Update ref whenever data changes
-  useEffect(() => {
-    latestDataRef.current = { title, courses, settings, version };
-  }, [title, courses, settings, version]);
+    resetHistory();
+  }, [resetHistory]);
 
   useEffect(() => {
     syncStateRef.current = { syncMode, calendarId, userId, sessionToken };
@@ -344,21 +369,14 @@ export const CalendarProvider = ({ children }: { children: ReactNode }) => {
             cacheIdentityRef.current = identity;
             const cached = readRemoteCache('private', identity);
             if (!navigator.onLine && cached) {
-              const data = sanitizeCalendarData(cached.data);
-              setCourses(data.courses);
-              setTitle(data.title ?? i18n.t('calendar.defaultTitle'));
-              setSettings({ ...defaultSettings, ...data.settings });
-              setVersion(cached.version);
+              installSnapshot(sanitizeCalendarData(cached.data), cached.version);
               enterOffline();
               return;
             }
             const response = await calendarAPI.readCalendar(savedCalendarId, savedUserId, savedSessionToken);
             if (generation !== sessionGenerationRef.current) return;
             if (!navigator.onLine) throw new TypeError('Offline');
-            setCourses(response.data.courses);
-            if (response.data.title) setTitle(response.data.title);
-            if (response.data.settings) setSettings({ ...defaultSettings, ...response.data.settings });
-            setVersion(response.version);
+            installSnapshot(response.data, response.version);
             setHasWriteAccess(response.hasWriteAccess);
             setHasCalendarAccess(true);
             writeRemoteCache('private', identity, response);
@@ -368,11 +386,7 @@ export const CalendarProvider = ({ children }: { children: ReactNode }) => {
             console.error('Failed to load saved calendar:', error);
             const cached = cacheIdentityRef.current ? readRemoteCache('private', cacheIdentityRef.current) : null;
             if (isRemoteUnavailable(error) && cached) {
-              const data = sanitizeCalendarData(cached.data);
-              setCourses(data.courses);
-              setTitle(data.title ?? i18n.t('calendar.defaultTitle'));
-              setSettings({ ...defaultSettings, ...data.settings });
-              setVersion(cached.version);
+              installSnapshot(sanitizeCalendarData(cached.data), cached.version);
               enterOffline();
             } else {
               if (!isRemoteUnavailable(error)) clearRemoteCache('private');
@@ -395,7 +409,7 @@ export const CalendarProvider = ({ children }: { children: ReactNode }) => {
     };
 
     initializeCalendar();
-  }, [enterOffline, restoreLocalData]);
+  }, [enterOffline, installSnapshot, restoreLocalData]);
 
   // Save to localStorage whenever data changes (local mode only)
   useEffect(() => {
@@ -491,11 +505,19 @@ export const CalendarProvider = ({ children }: { children: ReactNode }) => {
 
         if (message.type === 'update') {
           const updateMsg = message as WSUpdateMessage;
-          // Update local state with server data
-          setCourses(updateMsg.data.courses);
-          if (updateMsg.data.title) setTitle(updateMsg.data.title);
-          if (updateMsg.data.settings) setSettings(updateMsg.data.settings);
-          setVersion(updateMsg.version);
+          if (updateMsg.version <= versionRef.current) return;
+          const write = writeRef.current;
+          const isOwnUpdate = write?.generation === sessionGenerationRef.current &&
+            updateMsg.version === write.version + 1 && JSON.stringify(updateMsg.data) === JSON.stringify(write.data);
+          if (isOwnUpdate) {
+            setVersion(updateMsg.version);
+          } else {
+            // A collaborator's snapshot invalidates local history and any queued snapshot based on it.
+            if (syncTimeoutRef.current) clearTimeout(syncTimeoutRef.current);
+            if (write) write.retry = false;
+            installSnapshot(updateMsg.data, updateMsg.version);
+            setHasPendingChanges(false);
+          }
           if (cacheIdentityRef.current) writeRemoteCache('private', cacheIdentityRef.current, {
             data: updateMsg.data, version: updateMsg.version, updatedAt: Date.now(), hasWriteAccess: false,
           });
@@ -553,34 +575,43 @@ export const CalendarProvider = ({ children }: { children: ReactNode }) => {
     }
   };
 
-  const syncToServer = useCallback(async () => {
+  const syncToServer = useCallback(async function syncCalendar() {
     const generation = sessionGenerationRef.current;
     if (syncStateRef.current.syncMode !== 'server' || syncStateRef.current.calendarId !== calendarId || syncMode !== 'server' || !calendarId || !userId || !sessionToken || !hasWriteAccess) {
       return;
     }
+    const activeWrite = writeRef.current;
+    if (activeWrite?.generation === generation) {
+      activeWrite.retry = true;
+      return;
+    }
 
+    const data = historyRef.current.present;
+    const write = { generation, version: versionRef.current, data, retry: false };
+    writeRef.current = write;
     setIsSyncing(true);
     setLastSyncError(null);
 
     try {
-      // Use ref to get the latest data
-      const current = latestDataRef.current;
-      const { title: currentTitle, courses: currentCourses, settings: currentSettings, version: currentVersion } = current;
-      const data: CalendarData = { title: currentTitle, courses: currentCourses, settings: currentSettings };
-      const response = await calendarAPI.writeCalendar(calendarId, userId, sessionToken, data, currentVersion);
+      const response = await calendarAPI.writeCalendar(calendarId, userId, sessionToken, data, write.version);
       if (generation !== sessionGenerationRef.current || syncStateRef.current.syncMode !== 'server' || syncStateRef.current.calendarId !== calendarId) return;
 
-      if (response.success) {
+      if (response.success && response.version >= versionRef.current) {
         setVersion(response.version);
         if (cacheIdentityRef.current) writeRemoteCache('private', cacheIdentityRef.current, {
           data, version: response.version, updatedAt: Date.now(), hasWriteAccess: false,
         });
-        if (latestDataRef.current === current) setHasPendingChanges(false);
-      } else {
+        if (historyRef.current.present === data) {
+          write.retry = false;
+          setHasPendingChanges(false);
+        }
+      } else if (!response.success) {
+        write.retry = false;
         setLastSyncError(i18n.t('errors.syncConflict'));
         // Version conflict - the WebSocket will receive the latest version
       }
     } catch (error: unknown) {
+      write.retry = false;
       console.error('Failed to sync to server:', error);
       if (generation !== sessionGenerationRef.current || syncStateRef.current.syncMode !== 'server' || syncStateRef.current.calendarId !== calendarId) return;
       const errorMessage = error instanceof Error ? error.message : String(error);
@@ -593,11 +624,15 @@ export const CalendarProvider = ({ children }: { children: ReactNode }) => {
         setLastSyncError(errorMessage);
       }
     } finally {
-      if (generation === sessionGenerationRef.current) setIsSyncing(false);
+      if (writeRef.current === write) writeRef.current = null;
+      if (generation === sessionGenerationRef.current) {
+        setIsSyncing(false);
+        if (write.retry) void syncCalendar();
+      }
     }
     // workOffline is stable; it is declared below the calendar mutation functions.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [syncMode, calendarId, userId, sessionToken, hasWriteAccess, enterOffline, restoreLocalData]);
+  }, [syncMode, calendarId, userId, sessionToken, hasWriteAccess, enterOffline, restoreLocalData, setVersion]);
 
   const debouncedSync = useCallback(() => {
     setHasPendingChanges(true);
@@ -610,26 +645,49 @@ export const CalendarProvider = ({ children }: { children: ReactNode }) => {
     }, 1000); // Debounce for 1 second
   }, [syncToServer]);
 
+  const canEdit = !isOffline && (syncMode === 'local' || hasWriteAccess);
+
+  const commitEdit = (edit: (current: CalendarSnapshot) => CalendarSnapshot) => {
+    if (!canEdit) return false;
+    const { past, present } = historyRef.current;
+    const next = edit(present);
+    if (next === present || JSON.stringify(next) === JSON.stringify(present)) return true;
+    applyHistory({ past: [...past.slice(1 - HISTORY_LIMIT), present], present: next, future: [] });
+    if (syncMode === 'server') debouncedSync();
+    return true;
+  };
+
+  const undo = () => {
+    const { past, present, future } = historyRef.current;
+    if (!canEdit || !past.length) return;
+    applyHistory({ past: past.slice(0, -1), present: past[past.length - 1], future: [present, ...future] });
+    if (syncMode === 'server') debouncedSync();
+  };
+
+  const redo = () => {
+    const { past, present, future } = historyRef.current;
+    if (!canEdit || !future.length) return;
+    applyHistory({ past: [...past, present], present: future[0], future: future.slice(1) });
+    if (syncMode === 'server') debouncedSync();
+  };
+
   const addCourse = async (courseData: Omit<Course, 'id'>) => {
     const newCourse: Course = {
       ...courseData,
       id: crypto.randomUUID(),
-      color: courseData.color || getNextColor(courses.map(c => c.color)),
+      color: courseData.color || getNextColor(historyRef.current.present.courses.map(c => c.color)),
       sessions: courseData.sessions.map(session => ({
         ...session,
         id: crypto.randomUUID(),
       })),
     };
-    setCourses(prev => [...prev, newCourse]);
-
-    if (syncMode === 'server') {
-      debouncedSync();
-    }
+    commitEdit(current => ({ ...current, courses: [...current.courses, newCourse] }));
   };
 
   const updateCourse = async (id: string, courseData: Omit<Course, 'id'>) => {
-    setCourses(prev =>
-      prev.map(course =>
+    commitEdit(current => ({
+      ...current,
+      courses: current.courses.map(course =>
         course.id === id
           ? {
               ...courseData,
@@ -640,56 +698,39 @@ export const CalendarProvider = ({ children }: { children: ReactNode }) => {
               })),
             }
           : course
-      )
-    );
-
-    if (syncMode === 'server') {
-      debouncedSync();
-    }
+      ),
+    }));
   };
 
   const deleteCourse = async (id: string) => {
-    setCourses(prev => prev.filter(course => course.id !== id));
-
-    if (syncMode === 'server') {
-      debouncedSync();
-    }
+    commitEdit(current => ({ ...current, courses: current.courses.filter(course => course.id !== id) }));
   };
 
-  const duplicateCourse = async (id: string) => {
-    const course = courses.find(c => c.id === id);
-    if (course) {
-      const duplicated: Course = {
-        ...course,
-        id: crypto.randomUUID(),
-        title: `${course.title} (Copy)`,
-        sessions: course.sessions.map(session => ({
-          ...session,
-          id: crypto.randomUUID(),
-        })),
-      };
-      setCourses(prev => [...prev, duplicated]);
-
-      if (syncMode === 'server') {
-        debouncedSync();
-      }
-    }
+  const changeSession: CalendarContextType['changeSession'] = (courseId, selection, action) => {
+    let duplicateId: string | undefined;
+    commitEdit(current => {
+      const course = current.courses.find(item => item.id === courseId);
+      if (!course) return current;
+      const sessions = changeSelectedSession(course.sessions, selection, action);
+      if (sessions === course.sessions) return current;
+      if (action === 'copy') duplicateId = sessions.at(-1)?.id;
+      return { ...current, courses: current.courses.map(item => item === course ? { ...course, sessions } : item) };
+    });
+    return duplicateId;
   };
+
+  const appendSession: CalendarContextType['appendSession'] = (courseId, session) => commitEdit(current => {
+    const course = current.courses.find(item => item.id === courseId);
+    if (!course) return current;
+    return { ...current, courses: current.courses.map(item => item === course ? { ...course, sessions: [...course.sessions, session] } : item) };
+  });
 
   const updateTitle = async (newTitle: string) => {
-    setTitle(newTitle);
-
-    if (syncMode === 'server') {
-      debouncedSync();
-    }
+    commitEdit(current => ({ ...current, title: newTitle }));
   };
 
   const updateSettings = async (newSettings: Partial<Settings>) => {
-    setSettings(prev => ({ ...prev, ...newSettings }));
-
-    if (syncMode === 'server') {
-      debouncedSync();
-    }
+    commitEdit(current => ({ ...current, settings: { ...current.settings, ...newSettings } }));
   };
 
   const toggleDarkMode = () => {
@@ -699,6 +740,7 @@ export const CalendarProvider = ({ children }: { children: ReactNode }) => {
   const newCalendar = async () => {
     // Invalidate any in-flight server load before switching to a new local calendar.
     sessionGenerationRef.current += 1;
+    if (syncTimeoutRef.current) clearTimeout(syncTimeoutRef.current);
 
     // Auto-revoke from current calendar if in server mode
     if (syncMode === 'server' && calendarId && userId) {
@@ -712,14 +754,13 @@ export const CalendarProvider = ({ children }: { children: ReactNode }) => {
       }
     }
 
-    setCourses([]);
-    setTitle(i18n.t('calendar.defaultTitle'));
-    setSettings(defaultSettings);
+    installSnapshot({ courses: [] }, 1);
     setCalendarId(null);
     setSyncMode('local');
     setHasWriteAccess(false);
     setHasCalendarAccess(false);
-    setVersion(1);
+    setIsSyncing(false);
+    setHasPendingChanges(false);
     setLastSyncError(null);
     safeLocalStorage.removeItem(CALENDAR_ID_KEY);
 
@@ -737,19 +778,19 @@ export const CalendarProvider = ({ children }: { children: ReactNode }) => {
   };
 
   const importData = async (jsonString: string) => {
+    if (!canEdit) return false;
     try {
       if (new TextEncoder().encode(jsonString).length > MAX_CALENDAR_IMPORT_BYTES) {
         setLocalError('errors.importTooLarge');
         return false;
       }
       const data = sanitizeCalendarData(JSON.parse(jsonString));
-      setCourses(data.courses);
-      setTitle(data.title || i18n.t('calendar.defaultTitle'));
-      setSettings({ ...defaultSettings, ...data.settings });
+      commitEdit(() => ({
+        courses: data.courses,
+        title: data.title || i18n.t('calendar.defaultTitle'),
+        settings: { ...defaultSettings, ...data.settings },
+      }));
       setLocalError(null);
-      if (syncMode === 'server' && hasWriteAccess) {
-        debouncedSync();
-      }
       return true;
     } catch (error) {
       console.error('Failed to import data:', error);
@@ -759,7 +800,7 @@ export const CalendarProvider = ({ children }: { children: ReactNode }) => {
   };
 
   const createServerCalendar = async (): Promise<string> => {
-    const generation = sessionGenerationRef.current;
+    let generation = sessionGenerationRef.current;
     if (!userId || !sessionToken) {
       throw new Error(i18n.t('toolbar.saveToServerError'));
     }
@@ -780,6 +821,11 @@ export const CalendarProvider = ({ children }: { children: ReactNode }) => {
       const data: CalendarData = { title, courses, settings };
       const response = await calendarAPI.createCalendar(userId, sessionToken, data);
       if (generation !== sessionGenerationRef.current) throw new Error(i18n.t('userPanel.accountActionCancelled'));
+      generation = ++sessionGenerationRef.current;
+      if (syncTimeoutRef.current) clearTimeout(syncTimeoutRef.current);
+      resetHistory();
+      setIsSyncing(false);
+      setHasPendingChanges(false);
       setCalendarId(response.calendarId);
       setSyncMode('server');
       setHasWriteAccess(true);
@@ -822,10 +868,10 @@ export const CalendarProvider = ({ children }: { children: ReactNode }) => {
       if (generation !== sessionGenerationRef.current) return;
       const response = await calendarAPI.readCalendar(calId, userId || undefined, sessionToken || undefined);
       if (generation !== sessionGenerationRef.current) return;
-      setCourses(response.data.courses);
-      if (response.data.title) setTitle(response.data.title);
-      if (response.data.settings) setSettings(response.data.settings);
-      setVersion(response.version);
+      sessionGenerationRef.current += 1;
+      if (syncTimeoutRef.current) clearTimeout(syncTimeoutRef.current);
+      installSnapshot(response.data, response.version);
+      setIsSyncing(false);
       setHasWriteAccess(response.hasWriteAccess);
       setHasCalendarAccess(true); // Successfully loaded = has access
       setCalendarId(calId);
@@ -850,12 +896,8 @@ export const CalendarProvider = ({ children }: { children: ReactNode }) => {
         if (generation !== sessionGenerationRef.current) return;
         const cached = readRemoteCache('private', identity);
         if (cached) {
-          const data = sanitizeCalendarData(cached.data);
           cacheIdentityRef.current = identity;
-          setCourses(data.courses);
-          setTitle(data.title ?? i18n.t('calendar.defaultTitle'));
-          setSettings({ ...defaultSettings, ...data.settings });
-          setVersion(cached.version);
+          installSnapshot(sanitizeCalendarData(cached.data), cached.version);
           setCalendarId(calId);
           setSyncMode('server');
           safeLocalStorage.setItem(CALENDAR_ID_KEY, calId);
@@ -930,14 +972,15 @@ export const CalendarProvider = ({ children }: { children: ReactNode }) => {
       clearRemoteCache('private');
 
       // Reset to local mode after deletion
-      setCourses([]);
-      setTitle(i18n.t('calendar.defaultTitle'));
-      setSettings(defaultSettings);
+      sessionGenerationRef.current += 1;
+      if (syncTimeoutRef.current) clearTimeout(syncTimeoutRef.current);
+      installSnapshot({ courses: [] }, 1);
       setCalendarId(null);
       setSyncMode('local');
       setHasWriteAccess(false);
       setHasCalendarAccess(false);
-      setVersion(1);
+      setIsSyncing(false);
+      setHasPendingChanges(false);
       setLastSyncError(null);
       safeLocalStorage.removeItem(CALENDAR_ID_KEY);
 
@@ -975,11 +1018,12 @@ export const CalendarProvider = ({ children }: { children: ReactNode }) => {
     setIsSyncing(false);
     setLastSyncError(null);
     setVersion(1);
+    resetHistory();
     safeLocalStorage.removeItem(CALENDAR_ID_KEY);
     const url = new URL(window.location.href);
     url.searchParams.delete('calendar');
     window.history.replaceState({}, '', url.toString());
-  }, []);
+  }, [resetHistory, setVersion]);
 
   useEffect(() => {
     const onStorage = (event: StorageEvent) => {
@@ -1066,7 +1110,12 @@ export const CalendarProvider = ({ children }: { children: ReactNode }) => {
         addCourse: writable(addCourse),
         updateCourse: writable(updateCourse),
         deleteCourse: writable(deleteCourse),
-        duplicateCourse: writable(duplicateCourse),
+        changeSession,
+        appendSession,
+        canUndo: canEdit && history.past.length > 0,
+        canRedo: canEdit && history.future.length > 0,
+        undo,
+        redo,
         updateTitle: writable(updateTitle),
         updateSettings: writable(updateSettings),
         toggleDarkMode,

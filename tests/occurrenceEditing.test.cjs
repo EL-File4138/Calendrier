@@ -9,9 +9,59 @@ const code = ts.transpileModule(fs.readFileSync(path.resolve(__dirname, '../src/
 }).outputText;
 const source = { exports: {} };
 new Function('module', 'exports', code)(source, source.exports);
-const { resolveSessionForDate, consolidateSession, skipSessionOccurrence, moveSessionOccurrence } = source.exports;
+const { resolveSessionForDate, consolidateSession, skipSessionOccurrence, moveSessionOccurrence, changeSelectedSession, pasteSessionOccurrence } = source.exports;
 const base = { id: 'session', meetDay: 'Monday', startTime: '10:00', endTime: '11:30' };
 const resolve = (session, date) => resolveSessionForDate(session, new Date(`${date}T12:00:00`));
+
+test('pasting a displayed occurrence preserves its effective fields and duration on exactly one target date', () => {
+  const moved = moveSessionOccurrence(base, resolve(base, '2026-10-05'), '2026-10-06', '12:00');
+  moved.schedule.overrides['2026-10-05'].location = 'Lab';
+  moved.schedule.overrides['2026-10-05'].instructor = 'Instructor';
+  const copied = resolve(moved, '2026-10-06');
+  const pasted = pasteSessionOccurrence(copied, '2026-10-14', '09:15');
+
+  assert.notEqual(pasted.id, copied.id);
+  assert.deepEqual(pasted.schedule, { mode: 'once', startDate: '2026-10-14' });
+  assert.equal(pasted.meetDay, 'Wednesday');
+  assert.equal(pasted.startTime, '09:15');
+  assert.equal(pasted.endTime, '10:45');
+  assert.equal(pasted.location, 'Lab');
+  assert.equal(pasted.instructor, 'Instructor');
+  assert.equal('sourceDate' in pasted, false);
+  assert.equal(resolve(pasted, '2026-10-21'), null);
+  assert.throws(() => pasteSessionOccurrence(copied, '2026-10-14', '23:00'), /invalidPaste/);
+  assert.throws(() => pasteSessionOccurrence(copied, '2026-02-31', '09:15'), /invalidPaste/);
+});
+
+test('copy and delete affect only the clicked occurrence, including a moved occurrence', () => {
+  const moved = moveSessionOccurrence(base, resolve(base, '2026-10-05'), '2026-10-06', '12:00');
+  const sibling = { ...base, id: 'sibling' };
+  const sessions = [moved, sibling];
+  const selection = { id: moved.id, occurrenceDate: '2026-10-06', sourceDate: '2026-10-05' };
+  const copied = changeSelectedSession(sessions, selection, 'copy');
+  assert.deepEqual(copied.slice(0, 2), sessions);
+  assert.notEqual(copied[2].id, moved.id);
+  assert.deepEqual(copied[2].schedule, { mode: 'once', startDate: '2026-10-06' });
+  assert.equal(resolve(copied[2], '2026-10-06').startTime, '12:00');
+  assert.equal(resolve(copied[2], '2026-10-13'), null);
+  const deleted = changeSelectedSession(copied, selection, 'delete');
+  assert.equal(resolve(deleted[0], '2026-10-06'), null);
+  assert.ok(resolve(deleted[0], '2026-10-12'));
+  assert.equal(deleted[1], sibling);
+  assert.equal(deleted[2], copied[2]);
+  assert.equal(changeSelectedSession(deleted, selection, 'delete'), deleted);
+  assert.deepEqual(changeSelectedSession(deleted, { id: copied[2].id, occurrenceDate: '2026-10-06', sourceDate: '2026-10-06' }, 'delete'), deleted.slice(0, 2));
+});
+
+test('consolidated copy and delete target a single session series', () => {
+  const recurring = { ...base, schedule: { mode: 'weekly', excludedDates: ['2026-10-05'] } };
+  const sibling = { ...base, id: 'sibling' };
+  const sessions = [recurring, sibling];
+  const copied = changeSelectedSession(sessions, { id: recurring.id }, 'copy');
+  assert.deepEqual({ ...copied[2], id: recurring.id }, recurring);
+  assert.notEqual(copied[2].id, recurring.id);
+  assert.deepEqual(changeSelectedSession(copied, { id: recurring.id }, 'delete'), [sibling, copied[2]]);
+});
 
 test('unbounded consolidation deduplicates equal overrides and moves back to the base slot', () => {
   const changed = { ...base, schedule: { mode: 'weekly', overrides: {

@@ -15,12 +15,13 @@ import PublicCalendarView from './components/PublicCalendarView';
 
 function AppContent() {
   const { t } = useTranslation();
-  const { isLoaded, localError, dismissLocalError, isOffline, calendarId, loadServerCalendar } = useCalendar();
+  const { isLoaded, localError, dismissLocalError, isOffline, syncMode, hasWriteAccess, calendarId, loadServerCalendar } = useCalendar();
   const [retryError, setRetryError] = useState(false);
   const [showForm, setShowForm] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [displayMode, setDisplayMode] = useState<'week' | 'consolidated'>('week');
   const [editingCourseId, setEditingCourseId] = useState<string | undefined>();
+  const [editingSessionId, setEditingSessionId] = useState<string | undefined>();
   const [formInitialData, setFormInitialData] = useState<{
     day?: Weekday;
     startTime?: string;
@@ -32,8 +33,9 @@ function AppContent() {
     setShowForm(true);
   };
 
-  const handleEditCourse = (courseId: string) => {
+  const handleEditCourse = (courseId: string, sessionId?: string) => {
     setEditingCourseId(courseId);
+    setEditingSessionId(sessionId);
     setFormInitialData(undefined);
     setShowForm(true);
   };
@@ -48,6 +50,7 @@ function AppContent() {
     setShowForm(false);
     setEditingCourseId(undefined);
     setFormInitialData(undefined);
+    setEditingSessionId(undefined);
   };
 
   if (!isLoaded) {
@@ -72,7 +75,7 @@ function AppContent() {
         {localError && <InlineAlert onClose={dismissLocalError} title={t(localError)} variant="danger" />}
         <URLHandler />
         <WeekCalendar
-          readOnly={isOffline}
+          readOnly={isOffline || (syncMode === 'server' && !hasWriteAccess)}
           displayMode={displayMode}
           onDisplayModeChange={setDisplayMode}
           onEditCourse={handleEditCourse}
@@ -82,6 +85,7 @@ function AppContent() {
       {showForm && (
         <CourseForm
           courseId={editingCourseId}
+          sessionId={editingSessionId}
           initialData={formInitialData}
           onClose={handleCloseForm}
         />

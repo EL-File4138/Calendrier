@@ -29,6 +29,9 @@
     "shareTitle": "Udostępnij kalendarz",
     "shareMenu": "Udostępnij",
     "file": "Plik",
+    "edit": "Edycja",
+    "undo": "Cofnij",
+    "redo": "Ponów",
     "saveAsImage": "Zapisz jako obraz",
     "saveAsImageTitle": "Zapisz jako obraz",
     "print": "Drukuj",
@@ -179,7 +182,11 @@
     "editCourse": "Edytuj kurs"
   },
   "contextMenu": {
-    "duplicate": "Duplikuj",
+    "copySession": "Kopiuj do wklejenia",
+    "deleteSession": "Usuń te zajęcia",
+    "duplicateSession": "Powiel w tym terminie",
+    "duplicateSeries": "Powiel serię bez zmian",
+    "deleteSeries": "Usuń serię zajęć",
     "edit": "Edytuj",
     "delete": "Usuń"
   },
@@ -335,9 +342,11 @@
     "footerHasUser": "Możesz teraz tworzyć i udostępniać kalendarze"
   },
   "calendar": {
-    "deleteOccurrence": "Usuń to wystąpienie",
     "moveOccurrence": "Przenieś to wystąpienie",
-    "dragOccurrence": "Przeciągnij, aby przenieść tylko to wystąpienie. Aby użyć klawiatury, otwórz okno szczegółów.",
+    "dragOccurrence": "Przeciągnij, aby przenieść to wystąpienie, lub przeciągnij prawym przyciskiem, aby je skopiować. Aby użyć klawiatury, otwórz szczegóły.",
+    "pasteSession": "Wklej zajęcia",
+    "sessionCopied": "Skopiowano zajęcia",
+    "invalidPaste": "Wybierz prawidłową datę i godzinę rozpoczęcia, aby zajęcia zakończyły się przed północą.",
     "moveDate": "Nowa data",
     "moveTime": "Nowa godzina rozpoczęcia",
     "saveMove": "Zapisz jednorazową zmianę",

@@ -437,7 +437,8 @@ html.dark-mode .day-period-mask-exams, html.dark-mode .day-period-mask-retakeExa
     cursor: default;
   }
 
-  .context-menu {
+  .context-menu,
+  .session-copy-toast {
     display: none;
   }
 
@@ -519,13 +520,6 @@ html.dark-mode .day-period-mask-exams, html.dark-mode .day-period-mask-retakeExa
 
 .course-block:has(.session-move-handle) .course-title {
   padding-inline-end: 24px;
-}
-
-.session-occurrence-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--pf-t--global--spacer--sm);
-  margin-inline-start: auto;
 }
 
 @media (max-width: 960px) {

@@ -3,11 +3,11 @@ import { isValidDate, focusFirstError } from '../utils/formValidation';
 import { useMemo, useState, useRef, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { BookOpenIcon, CoffeeIcon, CalendarAltIcon, ClipboardCheckIcon, RedoIcon, QuestionCircleIcon } from '@patternfly/react-icons';
-import { Modal, ModalVariant, ModalHeader, ModalBody, ModalFooter, Button, ButtonVariant, Form, FormGroup, FormSelect, FormSelectOption, ToggleGroup, ToggleGroupItem } from '@patternfly/react-core';
+import { Alert, AlertActionCloseButton, AlertActionLink, AlertGroup, Modal, ModalVariant, ModalHeader, ModalBody, ModalFooter, Button, ButtonVariant, Form, FormGroup, FormSelect, FormSelectOption, ToggleGroup, ToggleGroupItem } from '@patternfly/react-core';
 import { useCalendar } from '../context/CalendarContext';
 import { getOrderedWeekdays, timeToMinutes, minutesToTime, calculateTimeRange, formatTime } from '../utils/timeUtils';
 import type { Weekday, Course, Session, AcademicPeriod, AcademicPeriodKind } from '../types/Course';
-import { consolidateSession, dateKey, formatWeekRange, resolveSessionForDate, weekStartDate, skipSessionOccurrence, moveSessionOccurrence, type ResolvedSession } from '../utils/sessionSchedule';
+import { consolidateSession, dateKey, formatWeekRange, resolveSessionForDate, weekStartDate, moveSessionOccurrence, pasteSessionOccurrence, type ResolvedSession } from '../utils/sessionSchedule';
 import InlineAlert from './InlineAlert';
 import { academicPeriodsForDate, academicWeekNumber, academicSpecialDateLabel } from '../utils/academicCalendar';
 import CourseBlock from './CourseBlock';
@@ -25,19 +25,17 @@ const periodIcons = {
 };
 
 interface WeekCalendarProps {
-  onEditCourse: (courseId: string) => void;
+  onEditCourse: (courseId: string, sessionId?: string) => void;
   onDragCreate: (day: Weekday, startTime: string, endTime: string) => void;
   readOnly?: boolean;
   displayMode?: 'week' | 'consolidated';
   onDisplayModeChange?: (mode: 'week' | 'consolidated') => void;
 }
 
-interface ContextMenuState {
-  visible: boolean;
+type ContextMenuState = {
   x: number;
   y: number;
-  courseId: string | null;
-}
+} & ({ courseId: string; session: Session } | { date: string; startTime: string });
 
 interface SessionDetailState {
   visible: boolean;
@@ -56,18 +54,17 @@ interface PositionedSession {
 
 const WeekCalendar = ({ onEditCourse, onDragCreate, readOnly = false, displayMode: controlledDisplayMode, onDisplayModeChange }: WeekCalendarProps) => {
   const { t, i18n } = useTranslation();
-  const { courses, settings, updateSettings, updateCourse, duplicateCourse, deleteCourse, title, syncMode, hasWriteAccess } = useCalendar();
+  const { courses, settings, updateSettings, updateCourse, changeSession, appendSession, title, syncMode, calendarId, hasWriteAccess } = useCalendar();
   const canEditOccurrence = !readOnly && (syncMode !== 'server' || hasWriteAccess);
   const [occurrenceError, setOccurrenceError] = useState<string | null>(null);
-  const occurrenceDrag = useRef<{ courseId: string; session: ResolvedSession; x: number; y: number; pointerId: number; active: boolean } | null>(null);
+  const occurrenceDrag = useRef<{ courseId: string; session: ResolvedSession; x: number; y: number; pointerId: number; copy: boolean; active: boolean } | null>(null);
   const suppressClickUntil = useRef(0);
-  const [movePreview, setMovePreview] = useState<{ day: Weekday; startTime: string; endTime: string } | null>(null);
-  const [contextMenu, setContextMenu] = useState<ContextMenuState>({
-    visible: false,
-    x: 0,
-    y: 0,
-    courseId: null,
-  });
+  const suppressContextMenu = useRef(false);
+  const [movePreview, setMovePreview] = useState<{ day: Weekday; startTime: string; endTime: string; copy: boolean } | null>(null);
+  const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+  const [copied, setCopied] = useState<{ courseId: string; session: Session; calendarId: string | null } | null>(null);
+  const clipboard = copied && copied.calendarId === calendarId && courses.some(course => course.id === copied.courseId) ? copied : null;
+  const [pasteTarget, setPasteTarget] = useState<{ date: string; startTime: string } | null>(null);
   const [sessionDetail, setSessionDetail] = useState<SessionDetailState>({
     visible: false,
     course: null,
@@ -248,11 +245,11 @@ const WeekCalendar = ({ onEditCourse, onDragCreate, readOnly = false, displayMod
 
   useEffect(() => {
     const handleClickOutside = () => {
-      setContextMenu({ visible: false, x: 0, y: 0, courseId: null });
+      setContextMenu(null);
     };
     const handleEscape = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
-        setContextMenu({ visible: false, x: 0, y: 0, courseId: null });
+        setContextMenu(null);
       }
     };
     document.addEventListener('click', handleClickOutside);
@@ -264,23 +261,27 @@ const WeekCalendar = ({ onEditCourse, onDragCreate, readOnly = false, displayMod
   }, []);
 
   useEffect(() => {
-    if (contextMenu.visible) {
+    if (contextMenu) {
       contextMenuRef.current?.focus();
     }
-  }, [contextMenu.visible]);
+  }, [contextMenu]);
 
-  const handleContextMenu = (e: React.MouseEvent, courseId: string) => {
-    if (readOnly) return;
-    e.preventDefault();
-    e.stopPropagation();
-    const menuWidth = 140;
-    const menuHeight = 120;
+  const openSessionMenu = (x: number, y: number, courseId: string, session: Session) => {
+    const menuWidth = 200;
+    const menuHeight = 160;
     setContextMenu({
-      visible: true,
-      x: Math.min(e.clientX, window.innerWidth - menuWidth),
-      y: Math.min(e.clientY, window.innerHeight - menuHeight),
+      x: Math.min(x, window.innerWidth - menuWidth),
+      y: Math.min(y, window.innerHeight - menuHeight),
       courseId,
+      session,
     });
+  };
+
+  const handleContextMenu = (event: React.MouseEvent, courseId: string, session: Session) => {
+    if (!canEditOccurrence) return;
+    event.preventDefault();
+    event.stopPropagation();
+    openSessionMenu(event.clientX, event.clientY, courseId, session);
   };
 
   const handleSessionClick = (course: Course, session: Session) => {
@@ -291,12 +292,12 @@ const WeekCalendar = ({ onEditCourse, onDragCreate, readOnly = false, displayMod
     });
   };
 
-  const mutateOccurrence = async (courseId: string, session: ResolvedSession, target?: { date: string; startTime: string }) => {
+  const mutateOccurrence = async (courseId: string, session: ResolvedSession, target: { date: string; startTime: string }) => {
     if (!canEditOccurrence || consolidated) return;
     const course = courses.find(item => item.id === courseId);
     const original = course?.sessions.find(item => item.id === session.id);
     if (!course || !original) return;
-    const changed = target ? moveSessionOccurrence(original, session, target.date, target.startTime) : skipSessionOccurrence(original, session.sourceDate);
+    const changed = moveSessionOccurrence(original, session, target.date, target.startTime);
     await updateCourse(course.id, { ...course, sessions: course.sessions.map(item => item.id === original.id ? changed : item) });
     setSessionDetail({ visible: false, course: null, session: null });
     // The occurrence trigger may have disappeared; use a stable calendar control.
@@ -304,11 +305,14 @@ const WeekCalendar = ({ onEditCourse, onDragCreate, readOnly = false, displayMod
   };
 
   const startOccurrenceDrag = (event: React.PointerEvent, course: Course, session: Session) => {
-    if (!canEditOccurrence || consolidated || event.button !== 0 || !('sourceDate' in session)) return;
+    const copy = event.pointerType === 'mouse' && event.button === 2;
+    if (!canEditOccurrence || consolidated || (event.button !== 0 && !copy) || !('sourceDate' in session)) return;
     if (event.pointerType !== 'mouse' && !(event.target as HTMLElement).closest('.session-move-handle')) return;
     event.stopPropagation();
-    (event.target as HTMLElement).closest('.course-block')?.setPointerCapture(event.pointerId);
-    occurrenceDrag.current = { courseId: course.id, session: session as ResolvedSession, x: event.clientX, y: event.clientY, pointerId: event.pointerId, active: false };
+    const block = event.currentTarget.querySelector<HTMLButtonElement>('.course-block');
+    if (copy) block?.focus({ preventScroll: true });
+    block?.setPointerCapture(event.pointerId);
+    occurrenceDrag.current = { courseId: course.id, session: session as ResolvedSession, x: event.clientX, y: event.clientY, pointerId: event.pointerId, copy, active: false };
     setOccurrenceError(null);
   };
 
@@ -325,13 +329,14 @@ const WeekCalendar = ({ onEditCourse, onDragCreate, readOnly = false, displayMod
     if (!day) return null;
     const duration = timeToMinutes(drag.session.endTime) - timeToMinutes(drag.session.startTime);
     const start = Math.max(startMinutes, Math.min(endMinutes - duration, timeToMinutes(drag.session.startTime) + getTimeFromY(event.clientY) - getTimeFromY(drag.y)));
-    return { day, startTime: minutesToTime(start), endTime: minutesToTime(start + duration) };
+    return { day, startTime: minutesToTime(start), endTime: minutesToTime(start + duration), copy: drag.copy };
   };
 
   const moveOccurrenceDrag = (event: React.PointerEvent) => {
     const drag = occurrenceDrag.current;
     if (!drag || drag.pointerId !== event.pointerId) return;
     if (!drag.active && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 6) return;
+    if (!drag.active) setContextMenu(null);
     drag.active = true;
     setMovePreview(occurrenceDragTarget(event));
   };
@@ -342,6 +347,20 @@ const WeekCalendar = ({ onEditCourse, onDragCreate, readOnly = false, displayMod
     const target = occurrenceDragTarget(event);
     occurrenceDrag.current = null;
     setMovePreview(null);
+    if (drag.copy) {
+      // Some browsers dispatch contextmenu on press, others on release.
+      suppressContextMenu.current = true;
+      if (!drag.active) {
+        openSessionMenu(drag.x, drag.y, drag.courseId, drag.session);
+        return;
+      }
+      const date = target && datesByDay.get(target.day);
+      if (canEditOccurrence && !consolidated && target && date &&
+          (dateKey(date) !== drag.session.occurrenceDate || target.startTime !== drag.session.startTime)) {
+        pasteOccurrence(drag.courseId, drag.session, dateKey(date), target.startTime);
+      }
+      return;
+    }
     if (!drag.active) return;
     suppressClickUntil.current = Date.now() + 400;
     const date = target && datesByDay.get(target.day);
@@ -350,18 +369,50 @@ const WeekCalendar = ({ onEditCourse, onDragCreate, readOnly = false, displayMod
     });
   };
 
-  const handleDuplicate = () => {
-    if (contextMenu.courseId) {
-      duplicateCourse(contextMenu.courseId);
-      setContextMenu({ visible: false, x: 0, y: 0, courseId: null });
+  const handleSessionAction = (courseId: string, session: Session, action: 'copy' | 'duplicate' | 'delete') => {
+    if (!canEditOccurrence) return;
+    setContextMenu(null);
+    setSessionDetail({ visible: false, course: null, session: null });
+    if (action === 'copy') {
+      setCopied({ courseId, session, calendarId });
+      requestAnimationFrame(() => {
+        if (!calendarRef.current?.contains(document.activeElement)) calendarRef.current?.focus();
+      });
+      return;
+    }
+    const duplicateId = changeSession(courseId, session, action === 'duplicate' ? 'copy' : 'delete');
+    if (duplicateId) onEditCourse(courseId, duplicateId);
+    if (action === 'delete') requestAnimationFrame(() => calendarRef.current?.focus());
+  };
+
+  const pasteOccurrence = (courseId: string, source: Session, date: string, startTime: string) => {
+    try {
+      return appendSession(courseId, pasteSessionOccurrence(source, date, startTime));
+    } catch (error) {
+      if (!(error instanceof Error) || error.message !== 'invalidPaste') throw error;
+      setOccurrenceError(t('calendar.invalidPaste'));
+      return false;
     }
   };
 
-  const handleDelete = () => {
-    if (contextMenu.courseId) {
-      deleteCourse(contextMenu.courseId);
-      setContextMenu({ visible: false, x: 0, y: 0, courseId: null });
-    }
+  const pasteSession = (date: string, startTime: string) => {
+    if (!canEditOccurrence || !clipboard || !pasteOccurrence(clipboard.courseId, clipboard.session, date, startTime)) return;
+    setPasteTarget(null);
+    setOccurrenceError(null);
+    setDisplayMode('week');
+    setDisplayedWeek(weekStartDate(new Date(`${date}T12:00:00`), settings.weekStart));
+  };
+
+  const openPasteDialog = (date = dateKey(displayedWeek)) => {
+    if (!canEditOccurrence || !clipboard) return;
+    setOccurrenceError(null);
+    setPasteTarget({ date, startTime: clipboard.session.startTime });
+  };
+
+  const dismissCopiedSession = () => {
+    setCopied(null);
+    setContextMenu(null);
+    calendarRef.current?.focus();
   };
 
   const handleAcademicContextMenu = (event: React.MouseEvent, date: Date, period?: AcademicPeriod) => {
@@ -502,12 +553,39 @@ const WeekCalendar = ({ onEditCourse, onDragCreate, readOnly = false, displayMod
   };
 
   return (
-    <div className="week-calendar" ref={calendarRef} onMouseMove={handleMouseMove} onMouseUp={handleMouseUp} onMouseLeave={resetDragState}
+    <div className="week-calendar" ref={calendarRef} tabIndex={-1} onMouseMove={handleMouseMove} onMouseUp={handleMouseUp} onMouseLeave={resetDragState}
+      onPointerDownCapture={() => {
+        suppressClickUntil.current = 0;
+        suppressContextMenu.current = false;
+      }}
+      onContextMenuCapture={(event) => {
+        if (event.button === 2 && (occurrenceDrag.current?.copy || suppressContextMenu.current)) {
+          event.preventDefault();
+          event.stopPropagation();
+          suppressContextMenu.current = false;
+        }
+      }}
       onPointerMove={moveOccurrenceDrag} onPointerUp={finishOccurrenceDrag}
       onPointerCancel={() => { occurrenceDrag.current = null; setMovePreview(null); }}
-      onKeyDown={(event) => { if (event.key === 'Escape') { occurrenceDrag.current = null; setMovePreview(null); } }}
+      onKeyDown={(event) => {
+        if (event.key === 'Escape') {
+          suppressContextMenu.current = occurrenceDrag.current?.copy ?? false;
+          occurrenceDrag.current = null;
+          setMovePreview(null);
+        }
+        const target = event.target;
+        if (!event.defaultPrevented && !event.repeat && !event.altKey && !event.shiftKey &&
+            (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'v' && clipboard && canEditOccurrence &&
+            target instanceof HTMLElement && calendarRef.current?.contains(target) &&
+            !target.isContentEditable && !target.closest('input, textarea, select, [role="textbox"], [aria-modal="true"]')) {
+          event.preventDefault();
+          const day = target.closest<HTMLElement>('.day-column')?.dataset.day as Weekday | undefined;
+          const date = day && datesByDay.get(day);
+          openPasteDialog(date && !consolidated ? dateKey(date) : undefined);
+        }
+      }}
       onClickCapture={(event) => { if (Date.now() < suppressClickUntil.current) { event.stopPropagation(); event.preventDefault(); } }}>
-      {occurrenceError && <div role="alert"><InlineAlert variant="danger" title={occurrenceError} onClose={() => setOccurrenceError(null)} /></div>}
+      {occurrenceError && !pasteTarget && <div role="alert"><InlineAlert variant="danger" title={occurrenceError} onClose={() => setOccurrenceError(null)} /></div>}
       <h2 className="calendar-title print-only">{title}</h2>
       <div className={`calendar-week-toolbar${onDisplayModeChange && consolidated ? ' calendar-week-toolbar--compact-empty' : ''}`} aria-label={t('calendar.weekNavigation')}>
         <ToggleGroup className={`calendar-display-mode${onDisplayModeChange ? ' calendar-display-mode--desktop' : ''}`} aria-label={t('calendar.displayMode')}>
@@ -533,8 +611,17 @@ const WeekCalendar = ({ onEditCourse, onDragCreate, readOnly = false, displayMod
             </button>
           ))}
         </div>
-        </div>}
-      </div>
+         </div>}
+       </div>
+      <AlertGroup className="session-copy-toast" isToast isLiveRegion>
+        {canEditOccurrence && clipboard && !pasteTarget && <Alert
+          variant="success"
+          variantLabel={t('notifications.success')}
+          title={t('calendar.sessionCopied')}
+          actionClose={<AlertActionCloseButton aria-label={t('notifications.close')} onClose={dismissCopiedSession} />}
+          actionLinks={<AlertActionLink onClick={() => openPasteDialog()} aria-keyshortcuts="Control+V Meta+V">{t('calendar.pasteSession')}</AlertActionLink>}
+        />}
+      </AlertGroup>
       <div className="calendar-grid">
         <div className="calendar-header">
           <div className="time-label-header"></div>
@@ -594,7 +681,13 @@ const WeekCalendar = ({ onEditCourse, onDragCreate, readOnly = false, displayMod
                   key={day}
                   className="day-column"
                   data-day={day}
-                   onMouseDown={handleMouseDown}
+                    onMouseDown={handleMouseDown}
+                    onContextMenu={(event) => {
+                      const date = datesByDay.get(day);
+                      if (!canEditOccurrence || !clipboard || consolidated || !date) return;
+                      event.preventDefault();
+                      setContextMenu({ x: Math.max(0, Math.min(event.clientX, window.innerWidth - 200)), y: Math.min(event.clientY, window.innerHeight - 60), date: dateKey(date), startTime: minutesToTime(getTimeFromY(event.clientY)) });
+                    }}
                  >
                  {!consolidated && academicPeriodsForDate(settings.academicCalendar, datesByDay.get(day)!).filter((period) => ['break', 'holiday', 'exams', 'retakeExams'].includes(period.kind)).map((period) => (
                    <span key={period.id} aria-hidden="true" className={`day-period-mask day-period-mask-${period.kind}`} />
@@ -620,7 +713,18 @@ const WeekCalendar = ({ onEditCourse, onDragCreate, readOnly = false, displayMod
                         <div
                           key={JSON.stringify([course.id, session.id, session.meetDay, session.startTime, session.endTime, session.location, session.instructor])}
                           className="course-block-wrapper"
-                          onPointerDown={(event) => startOccurrenceDrag(event, course, session)}
+                           onPointerDown={(event) => startOccurrenceDrag(event, course, session)}
+                           onKeyDown={(event) => {
+                             if (!canEditOccurrence || event.repeat || event.altKey || event.shiftKey) return;
+                             const modified = event.ctrlKey || event.metaKey;
+                             if (modified && event.key.toLowerCase() === 'c' && !window.getSelection()?.toString()) {
+                               event.preventDefault();
+                               handleSessionAction(course.id, session, 'copy');
+                             } else if (!modified && !consolidated && (event.key === 'Delete' || event.key === 'Backspace')) {
+                               event.preventDefault();
+                               handleSessionAction(course.id, session, 'delete');
+                             }
+                           }}
                           style={{
                             top: `${top}%`,
                             height: `${height}%`,
@@ -632,7 +736,7 @@ const WeekCalendar = ({ onEditCourse, onDragCreate, readOnly = false, displayMod
                           <CourseBlock
                             course={course}
                             session={session}
-                            onContextMenu={handleContextMenu}
+                            onContextMenu={(event, courseId) => handleContextMenu(event, courseId, session)}
                             onClick={() => handleSessionClick(course, session)}
                             timeFormat={settings.timeFormat}
                             movable={canEditOccurrence && !consolidated}
@@ -642,7 +746,7 @@ const WeekCalendar = ({ onEditCourse, onDragCreate, readOnly = false, displayMod
                     })}
 
                 {isDragging && dragStart?.day === day && renderDragPreview()}
-                {movePreview?.day === day && <div className="drag-preview session-move-preview" aria-hidden="true" style={{ top: `${getPositionForSession(movePreview.startTime, movePreview.endTime).top}%`, height: `${getPositionForSession(movePreview.startTime, movePreview.endTime).height}%` }}>{formatTime(movePreview.startTime, settings.timeFormat)} – {formatTime(movePreview.endTime, settings.timeFormat)}</div>}
+                 {movePreview?.day === day && <div className="drag-preview session-move-preview" aria-hidden="true" style={{ top: `${getPositionForSession(movePreview.startTime, movePreview.endTime).top}%`, height: `${getPositionForSession(movePreview.startTime, movePreview.endTime).height}%` }}>{movePreview.copy && '+ '}{formatTime(movePreview.startTime, settings.timeFormat)} – {formatTime(movePreview.endTime, settings.timeFormat)}</div>}
               </div>
             ))}
           </div>
@@ -650,7 +754,7 @@ const WeekCalendar = ({ onEditCourse, onDragCreate, readOnly = false, displayMod
         </div>
       </div>
 
-       {!readOnly && contextMenu.visible && (
+       {canEditOccurrence && contextMenu && (
         <div
           className="context-menu"
           ref={contextMenuRef}
@@ -659,12 +763,18 @@ const WeekCalendar = ({ onEditCourse, onDragCreate, readOnly = false, displayMod
           style={{ left: contextMenu.x, top: contextMenu.y }}
           onClick={(e) => e.stopPropagation()}
         >
-          <button role="menuitem" onClick={handleDuplicate}>{t('contextMenu.duplicate')}</button>
-          <button role="menuitem" onClick={() => {
-            if (contextMenu.courseId) onEditCourse(contextMenu.courseId);
-            setContextMenu({ visible: false, x: 0, y: 0, courseId: null });
-          }}>{t('contextMenu.edit')}</button>
-          <button role="menuitem" onClick={handleDelete}>{t('contextMenu.delete')}</button>
+           {'courseId' in contextMenu ? <>
+             <button role="menuitem" aria-keyshortcuts="Control+C Meta+C" onClick={() => handleSessionAction(contextMenu.courseId, contextMenu.session, 'copy')}>{t('contextMenu.copySession')}</button>
+             <button role="menuitem" onClick={() => handleSessionAction(contextMenu.courseId, contextMenu.session, 'duplicate')}>{t(consolidated ? 'contextMenu.duplicateSeries' : 'contextMenu.duplicateSession')}</button>
+             <button role="menuitem" onClick={() => {
+               onEditCourse(contextMenu.courseId);
+               setContextMenu(null);
+             }}>{t('contextMenu.edit')}</button>
+             <button role="menuitem" onClick={() => handleSessionAction(contextMenu.courseId, contextMenu.session, 'delete')}>{t(consolidated ? 'contextMenu.deleteSeries' : 'contextMenu.deleteSession')}</button>
+           </> : clipboard && <button role="menuitem" onClick={() => {
+             setContextMenu(null);
+             pasteSession(contextMenu.date, contextMenu.startTime);
+           }}>{t('calendar.pasteSession')}</button>}
         </div>
       )}
 
@@ -674,9 +784,9 @@ const WeekCalendar = ({ onEditCourse, onDragCreate, readOnly = false, displayMod
           session={sessionDetail.session}
           timeFormat={settings.timeFormat}
           occurrenceDate={'occurrenceDate' in sessionDetail.session ? String(sessionDetail.session.occurrenceDate) : undefined}
-          onDeleteOccurrence={canEditOccurrence && !consolidated ? () => {
-            void mutateOccurrence(sessionDetail.course!.id, sessionDetail.session as ResolvedSession).catch(() => setOccurrenceError(t('calendar.invalidMove')));
-          } : undefined}
+           onCopy={canEditOccurrence ? () => handleSessionAction(sessionDetail.course!.id, sessionDetail.session!, 'copy') : undefined}
+           onDuplicate={canEditOccurrence ? () => handleSessionAction(sessionDetail.course!.id, sessionDetail.session!, 'duplicate') : undefined}
+           onDelete={canEditOccurrence ? () => handleSessionAction(sessionDetail.course!.id, sessionDetail.session!, 'delete') : undefined}
           onMoveOccurrence={canEditOccurrence && !consolidated ? (date, startTime) => mutateOccurrence(sessionDetail.course!.id, sessionDetail.session as ResolvedSession, { date, startTime }) : undefined}
           onClose={() => setSessionDetail({ visible: false, course: null, session: null })}
            onEdit={readOnly ? undefined : () => {
@@ -686,7 +796,23 @@ const WeekCalendar = ({ onEditCourse, onDragCreate, readOnly = false, displayMod
             }
           }}
          />
-      )}
+       )}
+
+      {canEditOccurrence && clipboard && pasteTarget && <Modal variant={ModalVariant.small} isOpen onClose={() => { setPasteTarget(null); setOccurrenceError(null); }} aria-labelledby="paste-session-title">
+        <ModalHeader title={t('calendar.pasteSession')} labelId="paste-session-title" />
+        <ModalBody>
+          <Form id="paste-session-form" onSubmit={(event) => { event.preventDefault(); pasteSession(pasteTarget.date, pasteTarget.startTime); }}>
+            {occurrenceError && <div role="alert"><InlineAlert variant="danger" title={occurrenceError} onClose={() => setOccurrenceError(null)} /></div>}
+            <FormGroup fieldId="paste-session-date" label={t('calendar.moveDate')} isRequired>
+              <TextInput id="paste-session-date" type="date" isRequired value={pasteTarget.date} onChange={(_event, date) => { setPasteTarget({ ...pasteTarget, date }); setOccurrenceError(null); }} />
+            </FormGroup>
+            <FormGroup fieldId="paste-session-time" label={t('calendar.moveTime')} isRequired>
+              <TextInput id="paste-session-time" type="time" isRequired value={pasteTarget.startTime} onChange={(_event, startTime) => { setPasteTarget({ ...pasteTarget, startTime }); setOccurrenceError(null); }} />
+            </FormGroup>
+          </Form>
+        </ModalBody>
+        <ModalFooter><Button variant="primary" type="submit" form="paste-session-form">{t('calendar.pasteSession')}</Button></ModalFooter>
+      </Modal>}
 
        {!readOnly && academicDialog && (
         <Modal variant={ModalVariant.small} isOpen onClose={() => setAcademicDialog(null)} aria-labelledby="academic-period-dialog-title">

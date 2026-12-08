@@ -31,7 +31,10 @@ const CourseBlock = ({ course, session, onContextMenu, onClick, timeFormat, mova
       className="course-block"
       style={{ backgroundColor: course.color }}
       onContextMenu={handleContextMenu}
-      onClick={onClick}
+      onClick={(event) => {
+        event.currentTarget.focus({ preventScroll: true });
+        onClick();
+      }}
       onMouseDown={(event) => event.stopPropagation()}
     >
       {movable && <span className="session-move-handle" title={t('calendar.dragOccurrence')} aria-hidden="true">⠿</span>}

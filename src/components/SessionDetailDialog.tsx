@@ -19,6 +19,7 @@ import type { Course, Session, TimeFormat } from '../types/Course';
 import { formatTime } from '../utils/timeUtils';
 import TextInput from './ValidatedTextInput';
 import InlineAlert from './InlineAlert';
+import { ToolbarDropdown } from './ToolbarDropdown';
 
 interface SessionDetailDialogProps {
   course: Course;
@@ -27,7 +28,9 @@ interface SessionDetailDialogProps {
   onClose: () => void;
   onEdit?: () => void;
   occurrenceDate?: string;
-  onDeleteOccurrence?: () => void;
+  onCopy?: () => void;
+  onDuplicate?: () => void;
+  onDelete?: () => void;
   onMoveOccurrence?: (date: string, startTime: string) => Promise<void>;
 }
 
@@ -38,7 +41,9 @@ const SessionDetailDialog = ({
   onClose,
   onEdit,
   occurrenceDate,
-  onDeleteOccurrence,
+  onCopy,
+  onDuplicate,
+  onDelete,
   onMoveOccurrence,
 }: SessionDetailDialogProps) => {
   const { t } = useTranslation();
@@ -46,6 +51,12 @@ const SessionDetailDialog = ({
   const [date, setDate] = useState(occurrenceDate ?? '');
   const [startTime, setStartTime] = useState(session.startTime);
   const [moveError, setMoveError] = useState<string | null>(null);
+  const sessionActions = [
+    ...(onCopy ? [{ label: t('contextMenu.copySession'), onClick: onCopy }] : []),
+    ...(onDuplicate ? [{ label: t(occurrenceDate ? 'contextMenu.duplicateSession' : 'contextMenu.duplicateSeries'), onClick: onDuplicate }] : []),
+    ...(onMoveOccurrence ? [{ label: t('calendar.moveOccurrence'), onClick: () => setMoving(value => !value) }] : []),
+    ...(onDelete ? [{ label: t(occurrenceDate ? 'contextMenu.deleteSession' : 'contextMenu.deleteSeries'), onClick: onDelete }] : []),
+  ];
 
   return (
     <Modal
@@ -53,6 +64,10 @@ const SessionDetailDialog = ({
       aria-labelledby="session-detail-title"
       isOpen={true}
       onClose={onClose}
+      onEscapePress={(event) => {
+        if (event.target instanceof HTMLElement && event.target.closest('.session-detail-footer')?.querySelector('[aria-expanded="true"]')) return;
+        onClose();
+      }}
     >
       <ModalHeader title={course.title} labelId="session-detail-title" />
       <ModalBody>
@@ -117,15 +132,12 @@ const SessionDetailDialog = ({
           <Button variant="primary" type="submit">{t('calendar.saveMove')}</Button>
         </Form>}
       </ModalBody>
-      <ModalFooter>
+      {(onEdit || sessionActions.length > 0) && <ModalFooter className="session-detail-footer">
         {onEdit && <Button key="edit" variant={ButtonVariant.primary} onClick={onEdit}>
           {t('sessionDetail.editCourse')}
         </Button>}
-        {(onMoveOccurrence || onDeleteOccurrence) && <div className="session-occurrence-actions">
-          {onMoveOccurrence && <Button variant="secondary" onClick={() => setMoving(value => !value)}>{t('calendar.moveOccurrence')}</Button>}
-          {onDeleteOccurrence && <Button variant="danger" onClick={onDeleteOccurrence}>{t('calendar.deleteOccurrence')}</Button>}
-        </div>}
-      </ModalFooter>
+        {sessionActions.length > 0 && <ToolbarDropdown label={t('toolbar.actions')} items={sessionActions} inline />}
+      </ModalFooter>}
     </Modal>
   );
 };

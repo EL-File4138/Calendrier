@@ -28,9 +28,10 @@
   box-shadow: 0 2px 5px rgba(0, 0, 0, 0.2);
 }
 
-.course-block:focus-visible {
+.course-block:focus {
   outline: 2px solid var(--pf-t--global--color--brand--default);
-  outline-offset: 2px;
+  outline-offset: -2px;
+  box-shadow: inset 0 0 0 4px var(--pf-t--global--background--color--primary--default);
 }
 
 .course-title {

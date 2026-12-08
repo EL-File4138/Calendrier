@@ -33,6 +33,7 @@ import { isValidDate, isValidTime, focusFirstError } from '../utils/formValidati
 
 interface CourseFormProps {
   courseId?: string;
+  sessionId?: string;
   initialData?: {
     day?: Weekday;
     startTime?: string;
@@ -41,19 +42,20 @@ interface CourseFormProps {
   onClose: () => void;
 }
 
-const CourseForm = ({ courseId, initialData, onClose }: CourseFormProps) => {
+const CourseForm = ({ courseId, sessionId, initialData, onClose }: CourseFormProps) => {
   const { t } = useTranslation();
   const { courses, settings, addCourse, updateCourse, deleteCourse } = useCalendar();
 
   const existingCourse = courseId ? courses.find(c => c.id === courseId) : null;
+  const sessionIndex = existingCourse?.sessions.findIndex(session => session.id === sessionId) ?? -1;
 
   const [title, setTitle] = useState(existingCourse?.title || '');
   const [color, setColor] = useState(
     existingCourse?.color || getNextColor(courses.map(c => c.color))
   );
   const [icon, setIcon] = useState(existingCourse?.icon ?? '');
-  const createEditableSession = (session?: Partial<Session>): EditableSession => ({
-    localId: crypto.randomUUID(),
+  const createEditableSession = (session?: Session): EditableSession => ({
+    localId: session?.id || crypto.randomUUID(),
     meetDay: session?.meetDay || initialData?.day || 'Monday',
     startTime: session?.startTime || initialData?.startTime || '09:00',
     endTime: session?.endTime || initialData?.endTime || '10:00',
@@ -167,7 +169,7 @@ const CourseForm = ({ courseId, initialData, onClose }: CourseFormProps) => {
         instructor: session.instructor,
         location: session.location,
         schedule: session.schedule,
-        id: crypto.randomUUID(),
+        id: session.localId,
       })) as Session[],
     };
 
@@ -199,6 +201,7 @@ const CourseForm = ({ courseId, initialData, onClose }: CourseFormProps) => {
         aria-labelledby="course-form-title"
         isOpen={true}
         onClose={onClose}
+        elementToFocus={sessionIndex >= 0 ? `#session-${sessionIndex}-start` : undefined}
       >
         <ModalHeader title={modalTitle} labelId="course-form-title" />
         <ModalBody>

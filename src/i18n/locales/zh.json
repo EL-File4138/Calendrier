@@ -29,6 +29,9 @@
     "shareTitle": "分享日历",
     "shareMenu": "分享",
     "file": "文件",
+    "edit": "编辑",
+    "undo": "撤销",
+    "redo": "重做",
     "saveAsImage": "保存为图片",
     "saveAsImageTitle": "保存为图片",
     "print": "打印",
@@ -179,7 +182,11 @@
     "editCourse": "编辑课程"
   },
   "contextMenu": {
-    "duplicate": "复制",
+    "copySession": "复制以便粘贴",
+    "deleteSession": "删除本次课程",
+    "duplicateSession": "在原时段创建副本",
+    "duplicateSeries": "按原安排创建系列副本",
+    "deleteSeries": "删除此课程安排",
     "edit": "编辑",
     "delete": "删除"
   },
@@ -335,9 +342,11 @@
     "footerHasUser": "您现在可以创建和分享日历"
   },
   "calendar": {
-    "deleteOccurrence": "删除本次课程",
     "moveOccurrence": "移动本次课程",
-    "dragOccurrence": "拖动以仅移动本次课程。使用键盘操作时，请打开详情对话框。",
+    "dragOccurrence": "拖动可移动本次课程，按住鼠标右键拖动可复制。使用键盘操作时，请打开课程详情。",
+    "pasteSession": "粘贴课程",
+    "sessionCopied": "已复制课程",
+    "invalidPaste": "请选择有效日期和开始时间，确保课程在午夜前结束。",
     "moveDate": "新日期",
     "moveTime": "新开始时间",
     "saveMove": "保存单次变更",

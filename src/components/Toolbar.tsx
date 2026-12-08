@@ -14,6 +14,7 @@ import {
   MoonIcon,
   SunIcon,
   FolderOpenIcon,
+  PencilAltIcon,
   FileAltIcon,
   FileExportIcon,
   FileImportIcon,
@@ -43,6 +44,11 @@ interface ToolbarProps {
 
 type DialogType = 'new-calendar' | 'import-warning' | 'share' | 'delete-calendar' | 'open-calendar' | null;
 
+const shortcut = (isMac: boolean, key: string, ...alternatives: string[]) => ({
+  shortcut: isMac ? (key.startsWith('Shift+') ? `⇧⌘${key.slice(6)}` : `⌘${key}`) : `Ctrl+${key}`,
+  keyShortcuts: [key, ...alternatives].flatMap(binding => [`Control+${binding}`, `Meta+${binding}`]).join(' '),
+});
+
 const CalendrierToolbar = ({ onAddCourse, onOpenSettings, displayMode, onDisplayModeChange }: ToolbarProps) => {
   const { t } = useTranslation();
   const {
@@ -59,7 +65,13 @@ const CalendrierToolbar = ({ onAddCourse, onOpenSettings, displayMode, onDisplay
     deleteCalendar,
     hasWriteAccess,
     isOffline,
+    canUndo,
+    canRedo,
+    undo,
+    redo,
   } = useCalendar();
+  const canEdit = !isOffline && (syncMode === 'local' || hasWriteAccess);
+  const isMac = /Mac/.test(navigator.platform);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const pendingImportRef = useRef<string | null>(null);
   const [isEditingTitle, setIsEditingTitle] = useState(false);
@@ -311,6 +323,41 @@ const CalendrierToolbar = ({ onAddCourse, onOpenSettings, displayMode, onDisplay
     }
   };
 
+  const fileItems = [
+    { label: t('remoteCalendar.open'), icon: <FolderOpenIcon />, ...shortcut(isMac, 'Shift+O'), onClick: () => setDialog('open-calendar') },
+    { label: t('toolbar.newCalendar'), icon: <FileAltIcon />, onClick: handleNewCalendar, disabled: isOffline },
+    { label: t('toolbar.export'), icon: <FileExportIcon />, ...shortcut(isMac, 'S'), onClick: handleExport },
+    { label: t('toolbar.import'), icon: <FileImportIcon />, ...shortcut(isMac, 'O'), onClick: handleImport, disabled: !canEdit },
+    { label: t('toolbar.saveAsImage'), icon: <ImageIcon />, ...shortcut(isMac, 'Shift+S'), onClick: handleSaveAsImage },
+    { label: t('toolbar.print'), icon: <PrintIcon />, ...shortcut(isMac, 'P'), onClick: handlePrint },
+  ];
+  const editItems = [
+    { label: t('toolbar.undo'), ...shortcut(isMac, 'Z'), onClick: undo, disabled: !canUndo },
+    { label: t('toolbar.redo'), ...shortcut(isMac, isMac ? 'Shift+Z' : 'Y', isMac ? 'Y' : 'Shift+Z'), onClick: redo, disabled: !canRedo },
+  ];
+  const shareItems = [
+    { label: t('toolbar.share'), icon: <ShareAltIcon />, ...shortcut(isMac, 'Shift+L'), onClick: () => setDialog('share') },
+    ...(syncMode === 'local' && userId ? [{ label: t('toolbar.saveToServer'), icon: <CloudUploadAltIcon />, onClick: handleSaveToServer }] : []),
+    ...(syncMode === 'server' && hasWriteAccess ? [{ label: t('toolbar.deleteCalendar'), icon: <TrashIcon />, onClick: handleDeleteCalendar }] : []),
+  ];
+
+  useEffect(() => {
+    const handleShortcut = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey === event.metaKey) return;
+      const target = event.target;
+      if (dialog || (target instanceof HTMLElement && (target.isContentEditable || target.closest('input, textarea, select, [role="textbox"], [aria-modal="true"]')))) return;
+
+      const binding = `${event.metaKey ? 'Meta' : 'Control'}+${event.shiftKey ? 'Shift+' : ''}${event.key.toUpperCase()}`;
+      const item = [...fileItems, ...editItems, ...shareItems].find(item => 'keyShortcuts' in item && item.keyShortcuts?.split(' ').includes(binding));
+      if (!item || ('disabled' in item && item.disabled)) return;
+      event.preventDefault();
+      if (!event.repeat || editItems.some(edit => edit === item)) item.onClick();
+    };
+
+    window.addEventListener('keydown', handleShortcut);
+    return () => window.removeEventListener('keydown', handleShortcut);
+  });
+
   return (
     <>
       <header className="calendrier-toolbar" role="banner">
@@ -328,8 +375,8 @@ const CalendrierToolbar = ({ onAddCourse, onOpenSettings, displayMode, onDisplay
             ) : (
               <h1><button type="button"
                 className="calendrier-title"
-                onClick={isOffline ? undefined : handleTitleClick}
-                disabled={isOffline}
+                onClick={canEdit ? handleTitleClick : undefined}
+                disabled={!canEdit}
                 title={t('toolbar.editTitlePlaceholder')}
               >
                 {title}
@@ -344,7 +391,7 @@ const CalendrierToolbar = ({ onAddCourse, onOpenSettings, displayMode, onDisplay
                     variant="primary"
                     icon={<PlusIcon />}
                     onClick={onAddCourse}
-                    isDisabled={isOffline}
+                    isDisabled={!canEdit}
                     aria-label={t('toolbar.addCourseTitle')}
                   >
                     {t('toolbar.addCourse')}
@@ -352,57 +399,17 @@ const CalendrierToolbar = ({ onAddCourse, onOpenSettings, displayMode, onDisplay
                   <ToolbarDropdown
                     label={t('toolbar.file')}
                     icon={<FolderOpenIcon />}
-                    items={[
-                      { label: t('remoteCalendar.open'), icon: <FolderOpenIcon />, onClick: () => setDialog('open-calendar') },
-                      {
-                        label: t('toolbar.newCalendar'),
-                        icon: <FileAltIcon />,
-                        onClick: handleNewCalendar,
-                        disabled: isOffline,
-                      },
-                      {
-                        label: t('toolbar.export'),
-                        icon: <FileExportIcon />,
-                        onClick: handleExport,
-                      },
-                      {
-                        label: t('toolbar.import'),
-                        icon: <FileImportIcon />,
-                        onClick: handleImport,
-                        disabled: isOffline,
-                      },
-                      {
-                        label: t('toolbar.saveAsImage'),
-                        icon: <ImageIcon />,
-                        onClick: handleSaveAsImage,
-                      },
-                      {
-                        label: t('toolbar.print'),
-                        icon: <PrintIcon />,
-                        onClick: handlePrint,
-                      },
-                    ]}
+                     items={fileItems}
+                  />
+                  <ToolbarDropdown
+                     label={t('toolbar.edit')}
+                     icon={<PencilAltIcon />}
+                     items={editItems}
                   />
                   <ToolbarDropdown
                     label={t('toolbar.shareMenu')}
                     icon={<ShareAltIcon />}
-                    items={[
-                      {
-                        label: t('toolbar.share'),
-                        icon: <ShareAltIcon />,
-                        onClick: () => setDialog('share'),
-                      },
-                      ...(syncMode === 'local' && userId ? [{
-                        label: t('toolbar.saveToServer'),
-                        icon: <CloudUploadAltIcon />,
-                        onClick: handleSaveToServer,
-                      }] : []),
-                      ...(syncMode === 'server' && hasWriteAccess ? [{
-                        label: t('toolbar.deleteCalendar'),
-                        icon: <TrashIcon />,
-                        onClick: handleDeleteCalendar,
-                      }] : []),
-                    ]}
+                     items={shareItems}
                   />
           </div>
                   {compact && <ToggleGroup className="toolbar-display-mode" aria-label={t('calendar.displayMode')}>
@@ -415,7 +422,7 @@ const CalendrierToolbar = ({ onAddCourse, onOpenSettings, displayMode, onDisplay
                     variant="plain"
                     icon={<CogIcon />}
                     onClick={onOpenSettings}
-                    isDisabled={isOffline}
+                    isDisabled={!canEdit}
                     aria-label={t('toolbar.settingsTitle')}
                   />
                   <Button

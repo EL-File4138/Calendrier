@@ -123,6 +123,59 @@ export function skipSessionOccurrence(session: Session, sourceDate: string): Ses
   };
 }
 
+export type SessionSelection = Pick<Session, 'id'> & Partial<Pick<ResolvedSession, 'occurrenceDate' | 'sourceDate'>>;
+
+export function changeSelectedSession(sessions: Session[], selection: SessionSelection, action: 'copy' | 'delete'): Session[] {
+  const session = sessions.find(item => item.id === selection.id);
+  if (!session) return sessions;
+
+  if (selection.occurrenceDate) {
+    const occurrence = resolveSessionForDate(session, parseDateKey(selection.occurrenceDate));
+    if (!occurrence || occurrence.sourceDate !== selection.sourceDate) return sessions;
+
+    if (action === 'copy') {
+      return [...sessions, {
+        ...session,
+        id: crypto.randomUUID(),
+        meetDay: occurrence.meetDay,
+        startTime: occurrence.startTime,
+        endTime: occurrence.endTime,
+        instructor: occurrence.instructor,
+        location: occurrence.location,
+        schedule: { mode: 'once', startDate: occurrence.occurrenceDate },
+      }];
+    }
+    if (session.schedule?.mode !== 'once') {
+      return sessions.map(item => item === session ? skipSessionOccurrence(item, occurrence.sourceDate) : item);
+    }
+  }
+
+  return action === 'copy'
+    ? [...sessions, { ...session, id: crypto.randomUUID() }]
+    : sessions.filter(item => item !== session);
+}
+
+export function pasteSessionOccurrence(session: Session, targetDate: string, startTime: string): Session {
+  const date = parseDateKey(targetDate);
+  const duration = timeMinutes(session.endTime) - timeMinutes(session.startTime);
+  const end = timeMinutes(startTime) + duration;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(targetDate) || dateKey(date) !== targetDate ||
+      !/^([01]\d|2[0-3]):[0-5]\d$/.test(startTime) || !Number.isInteger(duration) || duration <= 0 || end >= 1440) {
+    throw new Error('invalidPaste');
+  }
+  return {
+    id: crypto.randomUUID(),
+    meetDay: WEEKDAYS[date.getDay()],
+    startTime,
+    endTime: `${String(Math.floor(end / 60)).padStart(2, '0')}:${String(end % 60).padStart(2, '0')}`,
+    location: session.location,
+    instructor: session.instructor,
+    sessionType: session.sessionType,
+    icon: session.icon,
+    schedule: { mode: 'once', startDate: targetDate },
+  };
+}
+
 export function moveSessionOccurrence(session: Session, occurrence: ResolvedSession, targetDate: string, startTime: string): Session {
   const start = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(startTime);
   const target = parseDateKey(targetDate);

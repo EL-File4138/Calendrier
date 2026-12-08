@@ -1,22 +1,25 @@
 import { useState } from 'react';
-import type { ReactNode } from 'react';
+import type { ComponentPropsWithRef, ReactNode } from 'react';
 import { Dropdown, DropdownList, DropdownItem, MenuToggle } from '@patternfly/react-core';
 
 interface DropdownItemType {
   label: string;
   icon?: ReactNode;
+  shortcut?: string;
+  keyShortcuts?: string;
   onClick: () => void;
   disabled?: boolean;
 }
 
 interface ToolbarDropdownProps {
   label: string;
-  icon: ReactNode;
+  icon?: ReactNode;
   items: DropdownItemType[];
   className?: string;
+  inline?: boolean;
 }
 
-export const ToolbarDropdown = ({ label, icon, items, className = '' }: ToolbarDropdownProps) => {
+export const ToolbarDropdown = ({ label, icon, items, className = '', inline = false }: ToolbarDropdownProps) => {
   const [isOpen, setIsOpen] = useState(false);
 
   const onToggle = () => {
@@ -34,6 +37,7 @@ export const ToolbarDropdown = ({ label, icon, items, className = '' }: ToolbarD
 
   return (
     <Dropdown
+      popperProps={inline ? { appendTo: 'inline' } : undefined}
       isOpen={isOpen}
       onSelect={onSelect}
       onOpenChange={setIsOpen}
@@ -45,7 +49,7 @@ export const ToolbarDropdown = ({ label, icon, items, className = '' }: ToolbarD
           className={className}
         >
           <span className="toolbar-dropdown-toggle__content">
-            <span className="toolbar-dropdown-toggle__icon" aria-hidden="true">{icon}</span>
+            {icon && <span className="toolbar-dropdown-toggle__icon" aria-hidden="true">{icon}</span>}
             <span>{label}</span>
           </span>
         </MenuToggle>
@@ -62,9 +66,17 @@ export const ToolbarDropdown = ({ label, icon, items, className = '' }: ToolbarD
               }
             }}
             isDisabled={item.disabled}
+            component={item.keyShortcuts ? (props: ComponentPropsWithRef<'button'>) => (
+              <button {...props} type="button" aria-keyshortcuts={item.keyShortcuts} />
+            ) : undefined}
           >
-            {item.icon && <span className="toolbar-dropdown-item__icon" aria-hidden="true">{item.icon}</span>}
-            {item.label}
+            <span className="toolbar-dropdown-item__content">
+              <span>
+                {item.icon && <span className="toolbar-dropdown-item__icon" aria-hidden="true">{item.icon}</span>}
+                {item.label}
+              </span>
+              {item.shortcut && <kbd className="toolbar-dropdown-item__shortcut" aria-hidden="true">{item.shortcut}</kbd>}
+            </span>
           </DropdownItem>
         ))}
       </DropdownList>
